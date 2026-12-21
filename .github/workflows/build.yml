@@ -1,0 +1,122 @@
+name: Build Moba Blender V3
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android tools
+        run: |
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018"
+
+      - name: Compile C++ Animation Engine
+        run: |
+          set -e
+
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
+          TOOL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          mkdir -p lib/arm64-v8a
+
+          "$TOOL/aarch64-linux-android29-clang++" \
+            -std=c++17 \
+            -O2 \
+            -fPIC \
+            -shared \
+            engine.cpp \
+            -static-libstdc++ \
+            -lGLESv1_CM \
+            -llog \
+            -landroid \
+            -o lib/arm64-v8a/libmoba.so
+
+      - name: Compile Android Application
+        run: |
+          set -e
+
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          SDK="$ANDROID_HOME/platforms/android-35/android.jar"
+
+          mkdir -p classes dex
+
+          javac \
+            -source 8 \
+            -target 8 \
+            -classpath "$SDK" \
+            -d classes \
+            MainActivity.java
+
+          "$BT/d8" \
+            --lib "$SDK" \
+            --min-api 29 \
+            --output dex \
+            $(find classes -name "*.class")
+
+          "$BT/aapt2" link \
+            -I "$SDK" \
+            --manifest AndroidManifest.xml \
+            -o unsigned.apk
+
+          zip -q unsigned.apk -j dex/classes.dex
+          zip -qr unsigned.apk lib
+
+          "$BT/zipalign" \
+            -P 16 \
+            -f 4 \
+            unsigned.apk aligned.apk
+
+      - name: Sign APK
+        run: |
+          set -e
+
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+
+          keytool -genkeypair \
+            -keystore debug.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Moba Blender Dev"
+
+          "$BT/apksigner" sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out Moba-Blender-V3.apk \
+            aligned.apk
+
+          "$BT/apksigner" verify \
+            --verbose \
+            Moba-Blender-V3.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Moba-Blender-V3
+          path: Moba-Blender-V3.apk
+          retention-days: 30
